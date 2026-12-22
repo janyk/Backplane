@@ -35,6 +35,7 @@ pub fn kind(name: &str) -> &'static str {
     else if ends(&[".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"], &e) { "image" }
     else if e.ends_with(".pdf") { "pdf" } else { "" }
 }
+pub fn html(path: &str) -> bool { ends(&[".html", ".htm"], &ext(path)) }
 /// Fm.preview: project notes open as text, otherwise the design kind.
 pub fn preview(name: &str) -> &'static str {
     if note_text(name) || code_text(name) { "text" } else { kind(name) }
@@ -46,7 +47,7 @@ pub fn note_text(name: &str) -> bool { ends(&[".txt", ".md", ".markdown", ".csv"
 pub fn code_text(name: &str) -> bool {
     let n = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
     matches!(n.as_str(), "makefile" | "dockerfile" | "cmakelists.txt" | "license" | "readme")
-        || ends(&[".rs", ".toml", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".c", ".h", ".cpp", ".hpp", ".cc", ".ino", ".sh", ".go", ".swift", ".kt", ".java", ".css", ".html",
+        || ends(&[".rs", ".toml", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".c", ".h", ".cpp", ".hpp", ".cc", ".ino", ".sh", ".go", ".swift", ".kt", ".java", ".css", ".html", ".htm",
             ".xml", ".tsv", ".kicad_pro", ".kicad_dru", ".kicad_sym", ".kicad_mod", ".net", ".wgsl", ".lua", ".sql", ".mdx"], &ext(name))
 }
 

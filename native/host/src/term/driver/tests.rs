@@ -347,6 +347,43 @@ async fn browser_tab_actions_reach_the_page_in_order() {
 }
 
 #[tokio::test]
+async fn an_html_preview_for_a_client_off_the_local_desktop_never_reaches_the_page() {
+    let (hub, d, log, _tmp) = setup("pane-html").await;
+    let r = rpc(&hub, "bots.browser", json!({"bot":"b1","op":"toolbar","command":"navigate","previewFile":"demo.html"})).await;
+    assert_eq!(r["ok"], false, "{r}");
+    // the test caller is not the local desktop: a remote or far client must not run project HTML
+    assert_eq!(r["error"], "HTML preview requires a local desktop", "{r}");
+    // a plain new tab still opens, so the refusal is the preview's alone
+    for request in crate::data::ext::browser_requests("b1", &json!({"op":"toolbar","command":"tabs","new":true})).unwrap() {
+        assert_eq!(rpc(&hub, "bots.browser", request).await["ok"], true);
+    }
+    assert!(wait(10, || sent(&log).iter().any(|v| v["op"] == "tabs")).await);
+    let tabs: Vec<_> = sent(&log).into_iter().filter(|v| v["op"] == "tabs").collect();
+    assert_eq!(tabs.len(), 1, "{tabs:?}");
+    assert!(!tabs[0]["new"].as_str().unwrap_or("").contains("127.0.0.1"), "{tabs:?}");
+    assert!(!sent(&log).iter().any(|v| v["op"] == "navigate"), "the refused preview navigated nothing");
+    assert!(d.take_preview("b1").is_none(), "a refused preview is not kept for the next attach");
+}
+
+#[tokio::test]
+async fn a_preview_asked_for_before_the_embedded_page_attached_is_opened_when_it_attaches() {
+    let (hub, d, log, _tmp) = setup("pane-html-attach").await;
+    let url = "http://127.0.0.1:9/0123/index.html";
+    d.preview_pending.lock().unwrap().insert("b1".into(), (url.into(), std::time::Instant::now()));
+    // (the attach's reply comes later, as the helper answers)
+    let h = hub.rpc_for("bots.browser").expect("handler");
+    let _ = h.call(&hub, &caller(), &json!(8), "bots.browser", &json!({"bot":"b1","op":"attach","endpoint":"http://127.0.0.1:9","active":0,"urls":["about:blank"]})).await;
+    assert!(wait(10, || sent(&log).iter().any(|v| v["op"] == "navigate" && v["url"] == url)).await, "{:?}", sent(&log));
+    assert!(d.take_preview("b1").is_none(), "used once");
+    assert!(d.attached.lock().unwrap().contains("b1"), "the owner's page is the embedded one now");
+    let _ = h.call(&hub, &caller(), &json!(9), "bots.browser", &json!({"bot":"b1","op":"detach"})).await;
+    assert!(wait(10, || !d.attached.lock().unwrap().contains("b1")).await, "detached");
+    // an old one is dropped
+    d.preview_pending.lock().unwrap().insert("b1".into(), (url.into(), std::time::Instant::now() - std::time::Duration::from_secs(120)));
+    assert!(d.take_preview("b1").is_none());
+}
+
+#[tokio::test]
 async fn teaching_checkpoints_waits_and_downloads_survive_replay() {
     let (hub, d, _, _tmp) = setup("teach-plan").await;
     let teach = |op: &'static str, text: &'static str| {

@@ -110,9 +110,9 @@ fn open(thread: &str, pid: &str, action: &'static str, value: &str) -> Plan { Pl
     let mut s = st();
     let root = "/w/amp/.backplane/worktrees/lane";
     s.threads.get_mut("ta").unwrap().worktree = root.into();
-    for rel in ["README.md", "extra/demo.html"] {
+    for (rel, action) in [("README.md", "fm-open"), ("extra/demo.html", "html-preview"), ("index.HTM", "html-preview")] {
         for href in [rel.to_string(), format!("{root}/{rel}")] {
-            assert_eq!(plan(&s, "ta", &href, "", &files), open("ta", "pa", "fm-open", rel), "{href}");
+            assert_eq!(plan(&s, "ta", &href, "", &files), open("ta", "pa", action, rel), "{href}");
         }
     }
     assert_eq!(plan(&s, "ta", "case.step", "", &files), open("ta", "pa", "view", &format!("mech\t{root}/case.step")));

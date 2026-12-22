@@ -1639,7 +1639,19 @@ fn link_file_of(st: &State,p: &Value,href: &str) -> LinkFile {
         Plan::Open { thread, open, action, value } => {
             for (k,v) in open { session["open"][k]=json!(v); }
             session["sel"]=json!(thread);
-            let o=if action=="view" { super::viewer::view_action(st,&hub,&session,&value) } else { super::viewer::files_action(st,&hub,&session,action,&value) };
+            let o=if action=="html-preview" {
+                // Only a clicked link requests execution. Files still opens the source.
+                if super::viewer::files_action(st,&hub,&session,"fm-open",&value).is_none() {
+                    return LinkFile::Note("That file does not open here.");
+                }
+                super::viewer::view_action(st,&hub,&session,"browser").map(|mut out| {
+                    let rid=out.patch["rid"].as_u64().or_else(||session["rid"].as_u64()).unwrap_or(0);
+                    let args=json!({"bot":thread,"op":"toolbar","command":"navigate","previewFile":value});
+                    out.before.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"bots.browser","p":args}).to_string()}));
+                    out.patch["rid"]=json!(rid+1);
+                    out
+                })
+            } else if action=="view" { super::viewer::view_action(st,&hub,&session,&value) } else { super::viewer::files_action(st,&hub,&session,action,&value) };
             (thread,o)
         }
         Plan::Scoped { thread, kind, path } => { session["sel"]=json!(thread); let o=super::filelink::scoped_view(st,&hub,&session,kind,&path); (thread,o) }
@@ -3385,7 +3397,7 @@ mod state_tests {
         let mut r2=rows.clone(); r2.insert("p1".into(),json!({"key":"fw/p2","origin":"","name":"Notes","machineChips":[c(true,"desk"),c(false,"fw")]})); r2.remove("L~p2");
         assert_eq!(link_with("p1",&r2)[0],json!({"label":"Unlink","value":"p1|"}));
     }
-    #[test] fn filelink_opens_text_in_the_threads_nested_worktree() {
+    #[test] fn filelink_opens_notes_and_html_in_the_threads_nested_worktree() {
         use crate::plat::tmp::sl;
         let root = crate::plat::tmp::canonical("filelink-worktree");
         let wt = root.join(".backplane/worktrees/lane");
@@ -3399,7 +3411,17 @@ mod state_tests {
             std::fs::write(&file, "test").unwrap();
             let abs = sl(file.to_string_lossy());
             for href in [rel, &abs] {
-                let LinkFile::Open { session, .. } = link_file_of(&st, &q, href) else { panic!("failed to open {href}") };
+                let LinkFile::Open { session, cmds, .. } = link_file_of(&st, &q, href) else { panic!("failed to open {href}") };
+                if rel.ends_with(".html") {
+                    assert_eq!(session["drafts"]["@view:ta"], "browser");
+                    let rpc: Value = serde_json::from_str(cmds.last().unwrap()["text"].as_str().unwrap()).unwrap();
+                    assert_eq!(rpc["m"], "bots.browser");
+                    assert_eq!(rpc["p"], json!({"op":"toolbar","bot":"ta","command":"navigate","previewFile":rel}));
+                    assert_eq!(session["rid"], rpc["id"].as_u64().unwrap()+1);
+                    let source = super::super::viewer::files_action(&st,"h",&session,"fm-open",rel).unwrap();
+                    assert_eq!(source.patch["drafts"]["@view:ta"],"text");
+                    continue;
+                }
                 assert_eq!(session["drafts"]["@view:ta"], "text");
                 assert_eq!(session["drafts"]["@view.file:ta"].as_str().map(sl).as_deref(), Some(abs.as_str()));
             }

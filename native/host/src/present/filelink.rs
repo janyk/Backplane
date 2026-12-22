@@ -126,6 +126,7 @@ pub fn plan(st: &State, sel: &str, href: &str, home: &str, exists: &dyn Fn(&str)
                     else { go("fm-cd", crate::files::fm::parent(&rel)) } }
                 // a Gerber or drill file: drawn itself on the Board page (kicad/gerber), as the Files tab opens it
                 "gerber" => go("fm-open", rel),
+                _ if crate::files::fm::html(name) => go("html-preview", rel),
                 _ if !preview.is_empty() => go("fm-open", rel),
                 _ => Plan::Os(path),
             }

@@ -11,7 +11,11 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, OnceLock}};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
+mod html;
+
 pub const MAX_RUNS: usize = 256;
+/// How long an HTML preview waits for the desktop's embedded Chromium to attach before the helper's own page opens it.
+const PREVIEW_ATTACH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const MAX_WAITERS: usize = 16;
 pub const KEEP_RUNS: usize = 20;
 pub const INPUT_QUEUE: usize = 64;
@@ -43,6 +47,10 @@ pub struct Driver {
     pub(crate) pause_ms: std::sync::atomic::AtomicU64,
     queues: std::sync::Mutex<HashMap<String, mpsc::Sender<Input>>>,
     wake: std::sync::Mutex<Option<Wake>>,
+    /// An HTML preview asked for before the desktop's embedded Chromium attached: the page it attaches is navigated to it (html.rs).
+    preview_pending: std::sync::Mutex<HashMap<String, (String, std::time::Instant)>>,
+    /// Owners whose page is the desktop's embedded Chromium (attached over CDP, docs/browser-cef.md).
+    attached: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 static DRIVERS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Driver>>>> = OnceLock::new();
@@ -64,6 +72,8 @@ pub fn start(hub: &Arc<Hub>, br: Arc<Browser>) {
         pause_ms: std::sync::atomic::AtomicU64::new(PAUSE_WAIT_MS),
         queues: Default::default(),
         wake: Default::default(),
+        preview_pending: Default::default(),
+        attached: Default::default(),
     });
     DRIVERS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), d.clone());
     {
@@ -126,6 +136,11 @@ pub fn browser_owner(hub: &Arc<Hub>, thread: &str) -> String {
 }
 
 impl Driver {
+    /// The HTML preview waiting for `bot`'s embedded page, if one was asked for in the last minute (the snapshot's server lives five).
+    fn take_preview(&self, bot: &str) -> Option<String> {
+        let (url, at) = self.preview_pending.lock().unwrap().remove(bot)?;
+        (at.elapsed() < std::time::Duration::from_secs(60)).then_some(url)
+    }
     pub fn set_wake(&self, w: Wake) { *self.wake.lock().unwrap() = Some(w) }
     /// Installs a fallback wake callback only if none is registered yet (e.g. `Agents` before `Bots` takes over).
     pub fn set_default_wake(&self, w: Wake) { let mut g = self.wake.lock().unwrap(); if g.is_none() { *g = Some(w) } }
@@ -194,7 +209,27 @@ impl Driver {
             } else {
                 None
             };
-            let args = toolbar_args_with_home(&cmd, p, home.as_deref());
+            // An HTML link from chat: the owner's page goes to a sandboxed snapshot of the file. It navigates the page the person sees rather than opening
+            // a tab, since only the desktop's embedded Chromium opens its own tabs; a page not attached yet is navigated when it attaches.
+            let args = if cmd == "navigate" && p["previewFile"].is_string() {
+                if far_call || !crate::settings::signin_remote::is_local(client) || crate::copy::on() {
+                    return Some(Err("HTML preview requires a local desktop".into()));
+                }
+                let url = match html::preview(&self.hub, bot, s(p, "previewFile")).await { Ok(url) => url, Err(e) => return Some(Err(e.into())) };
+                if !self.attached.lock().unwrap().contains(bot) {
+                    // The Browser tab is opening with the link: navigating now would make the helper start a page of its own, which can finish after
+                    // the embedded Chromium attaches and take its place. Its page goes to the preview when it attaches; with no embedded Chromium
+                    // (the JPEG fallback) the helper's own page does, a moment later.
+                    self.preview_pending.lock().unwrap().insert(bot.to_string(), (url, std::time::Instant::now()));
+                    let (me, bot) = (self.clone(), bot.to_string());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(PREVIEW_ATTACH_WAIT).await;
+                        if let Some(url) = me.take_preview(&bot) { let _ = me.br.ask(&bot, "navigate", &json!({"url": url})).await; }
+                    });
+                    return Some(Ok(Value::Null));
+                }
+                json!({"url": url})
+            } else { toolbar_args_with_home(&cmd, p, home.as_deref()) };
             if far_call {
                 let line: Value = serde_json::from_str(&self.br.ask(bot, &cmd, &args).await).unwrap_or(Value::Null);
                 return Some(if line.get("ok").and_then(Value::as_bool).unwrap_or(false) { Ok(line.get("result").cloned().unwrap_or(Value::Null)) } else { Err(s(&line, "error").to_string()) });
@@ -221,7 +256,14 @@ impl Driver {
                 let (me, bot, id, p, op) = (self.clone(), bot.to_string(), id.clone(), p.clone(), op.to_string());
                 tokio::spawn(async move {
                     let line: Value = serde_json::from_str(&me.br.ask(&bot, &op, &p).await).unwrap_or(Value::Null);
-                    me.hub.push(client, json!({"t":"reply","id":id,"ok":line.get("ok").and_then(Value::as_bool).unwrap_or(false),"error":s(&line, "error")}));
+                    let ok = line.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    me.hub.push(client, json!({"t":"reply","id":id,"ok":ok,"error":s(&line, "error")}));
+                    if ok && op == "attach" {
+                        me.attached.lock().unwrap().insert(bot.clone());
+                        // the preview a chat link asked for while the Browser tab was still starting: the attached page goes to it
+                        if let Some(url) = me.take_preview(&bot) { let _ = me.br.ask(&bot, "navigate", &json!({"url": url})).await; }
+                    }
+                    if op == "detach" { me.attached.lock().unwrap().remove(&bot); }
                 });
                 None
             }

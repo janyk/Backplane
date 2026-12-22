@@ -3385,6 +3385,26 @@ mod state_tests {
         let mut r2=rows.clone(); r2.insert("p1".into(),json!({"key":"fw/p2","origin":"","name":"Notes","machineChips":[c(true,"desk"),c(false,"fw")]})); r2.remove("L~p2");
         assert_eq!(link_with("p1",&r2)[0],json!({"label":"Unlink","value":"p1|"}));
     }
+    #[test] fn filelink_opens_text_in_the_threads_nested_worktree() {
+        use crate::plat::tmp::sl;
+        let root = crate::plat::tmp::canonical("filelink-worktree");
+        let wt = root.join(".backplane/worktrees/lane");
+        std::fs::create_dir_all(wt.join("extra")).unwrap();
+        let mut st = State::new(); st.lean = true;
+        event(&mut st, json!({"$":"ProjectCreated","id":"pa","title":"Amp","root":root.to_string_lossy(),"at":1}));
+        event(&mut st, json!({"$":"ThreadCreated","id":"ta","project":"pa","title":"A","env":"local","branch":"lane","worktree":wt,"provider":"claude","model":"","at":5}));
+        let mut q = params(); q["target"] = json!({"kind":"thread","id":"ta"});
+        for rel in ["README.md", "extra/demo.html"] {
+            let file = wt.join(rel);
+            std::fs::write(&file, "test").unwrap();
+            let abs = sl(file.to_string_lossy());
+            for href in [rel, &abs] {
+                let LinkFile::Open { session, .. } = link_file_of(&st, &q, href) else { panic!("failed to open {href}") };
+                assert_eq!(session["drafts"]["@view:ta"], "text");
+                assert_eq!(session["drafts"]["@view.file:ta"].as_str().map(sl).as_deref(), Some(abs.as_str()));
+            }
+        }
+    }
     /// One repository on two machines is one sidebar project: the linked machine's threads sit in this hub's project, each row names its
     /// machine; a linked project of another repository keeps its own row; the Active view names this hub's project for both.
     /// A KiCad file clicked in a message opens inside Backplane: the target moves to its project's thread with the Schematic tab on that file,

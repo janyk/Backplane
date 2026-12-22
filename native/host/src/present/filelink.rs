@@ -110,6 +110,10 @@ pub fn plan(st: &State, sel: &str, href: &str, home: &str, exists: &dyn Fn(&str)
     if let Some((pid, rel)) = owner(st, &path) {
         let open = vec![(format!("project-closed:{pid}"), false)];
         if let Some(thread) = thread_for(st, pid, sel) {
+            // Files joins its argument to the destination thread's root. A worktree
+            // inside the project is already part of that root, so don't join it twice.
+            let root = super::viewer::root_of(st, &thread);
+            let rel = if under(&path, &root) { path[fwd(&root).trim_end_matches('/').len() + 1..].to_string() } else { rel };
             let go = |action: &'static str, value: String| Plan::Open { thread: thread.clone(), open: open.clone(), action, value };
             return match kind {
                 "board" | "schematic" => go("fm-open", rel),

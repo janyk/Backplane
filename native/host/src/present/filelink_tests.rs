@@ -105,3 +105,16 @@ fn open(thread: &str, pid: &str, action: &'static str, value: &str) -> Plan { Pl
     // Registered project with no open threads gives a specific note from an unbound bot thread.
     assert_eq!(plan(&s, "tb_bot", "/w/empty/e.kicad_sch", "/home/me", &files), Plan::Note("That project has no open thread yet; open a thread in it first."));
 }
+
+#[test] fn files_in_a_nested_worktree_open_relative_to_the_viewer_root() {
+    let mut s = st();
+    let root = "/w/amp/.backplane/worktrees/lane";
+    s.threads.get_mut("ta").unwrap().worktree = root.into();
+    for rel in ["README.md", "extra/demo.html"] {
+        for href in [rel.to_string(), format!("{root}/{rel}")] {
+            assert_eq!(plan(&s, "ta", &href, "", &files), open("ta", "pa", "fm-open", rel), "{href}");
+        }
+    }
+    assert_eq!(plan(&s, "ta", "case.step", "", &files), open("ta", "pa", "view", &format!("mech\t{root}/case.step")));
+    assert_eq!(plan(&s, "ta", "/w/amp/kit/doc.md", "", &files), open("tk", "pk", "fm-open", "doc.md"));
+}
